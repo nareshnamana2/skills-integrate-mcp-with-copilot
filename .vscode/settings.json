@@ -1,0 +1,8 @@
+{
+    "chat.customizations.mcpServerMigration.enabled": false,
+    "chat.mcp.workspaceRootConfig.enabled": true,
+    "chat.mcp.serverSampling": {
+        
+
+    }
+}
