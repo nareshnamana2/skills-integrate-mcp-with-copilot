@@ -5,11 +5,13 @@ A super simple FastAPI application that allows students to view and sign up
 for extracurricular activities at Mergington High School.
 """
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
+import json
 import os
 from pathlib import Path
+import secrets
 
 app = FastAPI(title="Mergington High School API",
               description="API for viewing and signing up for extracurricular activities")
@@ -18,6 +20,20 @@ app = FastAPI(title="Mergington High School API",
 current_dir = Path(__file__).parent
 app.mount("/static", StaticFiles(directory=os.path.join(Path(__file__).parent,
           "static")), name="static")
+
+teacher_tokens = {}
+
+
+def load_teachers():
+    teachers_path = Path(__file__).parent / "teachers.json"
+    with teachers_path.open("r", encoding="utf-8") as teachers_file:
+        return json.load(teachers_file)
+
+
+def require_teacher(x_teacher_token: str = Header(default=None)):
+    if not x_teacher_token or x_teacher_token not in teacher_tokens:
+        raise HTTPException(status_code=401, detail="Teacher authentication required")
+    return teacher_tokens[x_teacher_token]
 
 # In-memory activity database
 activities = {
@@ -88,9 +104,48 @@ def get_activities():
     return activities
 
 
+@app.post("/auth/login")
+def login(credentials: dict):
+    username = credentials.get("username", "")
+    password = credentials.get("password", "")
+
+    teacher = next(
+        (
+            item
+            for item in load_teachers()
+            if item["username"] == username and item["password"] == password
+        ),
+        None,
+    )
+    if not teacher:
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    token = secrets.token_urlsafe(32)
+    teacher_tokens[token] = teacher["username"]
+    return {"token": token, "name": teacher["name"]}
+
+
+@app.get("/auth/verify")
+def verify_teacher(x_teacher_token: str = Header(default=None)):
+    require_teacher(x_teacher_token)
+    return {"authenticated": True}
+
+
+@app.post("/auth/logout")
+def logout(x_teacher_token: str = Header(default=None)):
+    teacher_tokens.pop(x_teacher_token, None)
+    return {"message": "Logged out"}
+
+
 @app.post("/activities/{activity_name}/signup")
-def signup_for_activity(activity_name: str, email: str):
+def signup_for_activity(
+    activity_name: str,
+    email: str,
+    x_teacher_token: str = Header(default=None),
+):
     """Sign up a student for an activity"""
+    require_teacher(x_teacher_token)
+
     # Validate activity exists
     if activity_name not in activities:
         raise HTTPException(status_code=404, detail="Activity not found")
@@ -105,13 +160,25 @@ def signup_for_activity(activity_name: str, email: str):
             detail="Student is already signed up"
         )
 
+    if len(activity["participants"]) >= activity["max_participants"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Activity is full"
+        )
+
     # Add student
     activity["participants"].append(email)
     return {"message": f"Signed up {email} for {activity_name}"}
 
 
 @app.delete("/activities/{activity_name}/unregister")
-def unregister_from_activity(activity_name: str, email: str):
+def unregister_from_activity(
+    activity_name: str,
+    email: str,
+    x_teacher_token: str = Header(default=None),
+):
+    require_teacher(x_teacher_token)
+
     """Unregister a student from an activity"""
     # Validate activity exists
     if activity_name not in activities:
